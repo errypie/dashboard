@@ -122,8 +122,9 @@ async def run_git_update(
                 status = await get_git_status(working_dir)
                 return GitUpdateResult(ok=False, steps=steps, output="\n\n".join(chunks), git=status)
 
+            web_dist = root / "web" / "dist" / "index.html"
             web_pkg = root / "web" / "package.json"
-            if web_pkg.is_file() and shutil.which("npm"):
+            if not web_dist.is_file() and web_pkg.is_file() and shutil.which("npm"):
                 steps.append("npm ci && npm run build (web)")
                 rc_ci, out_ci = await _run_cmd(["npm", "ci", "--no-audit", "--no-fund"], str(root / "web"), timeout=240)
                 if rc_ci == 0:
