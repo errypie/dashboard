@@ -74,14 +74,14 @@ KNOWN_UNIT_PRESETS: Dict[str, Dict[str, object]] = {
     "truetrack.service": {
         "name": "TRUETRACK",
         "category": "analytics",
-        "tags": ["systemd", "jira", "react"],
-        "pinned": False,
+        "tags": ["systemd", "sbertrack", "jira", "react"],
+        "pinned": True,
     },
     "report-writer.service": {
         "name": "REPORT-WRITER",
         "category": "reporting",
-        "tags": ["systemd", "reports"],
-        "pinned": False,
+        "tags": ["systemd", "pentest", "flask"],
+        "pinned": True,
     },
     "eva-dashboard.service": {
         "name": "EVA-DASHBOARD",

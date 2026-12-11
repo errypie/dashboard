@@ -148,25 +148,26 @@ class MockSystemdBackend(ServiceBackend):
                 id="truetrack",
                 name="TRUETRACK",
                 unit="truetrack.service",
-                description="Аналитика задач Jira / SberTrack (готов к переводу на systemd)",
+                description="Аналитика релизов СберТрека и Jira (systemd --user)",
                 category="analytics",
-                port=8770,
-                web_url="http://127.0.0.1:8770",
+                port=5050,
+                web_url="http://127.0.0.1:5050",
+                health_url="http://127.0.0.1:5050/api/status",
                 working_dir=str(self.root_dir / "apps" / "truetrack"),
-                tags=["planned-systemd", "jira", "react"],
-                pinned=False,
+                tags=["systemd", "sbertrack", "jira", "react"],
+                pinned=True,
             ),
             ServiceRecord(
                 id="report-writer",
                 name="REPORT-WRITER",
                 unit="report-writer.service",
-                description="Генератор периодических отчётов и выгрузок",
+                description="Редактор отчётов о тестировании на проникновение (systemd --user)",
                 category="reporting",
-                port=8795,
-                web_url="http://127.0.0.1:8795",
+                port=8786,
+                web_url="http://127.0.0.1:8786",
                 working_dir=str(self.root_dir / "apps" / "report-writer"),
-                tags=["planned-systemd", "reports"],
-                pinned=False,
+                tags=["systemd", "pentest", "flask"],
+                pinned=True,
             ),
         ]
 
@@ -292,12 +293,11 @@ class MockSystemdBackend(ServiceBackend):
                 "uptime": None,
                 "cpu": 0.0,
                 "mem": 0.0,
-                "port": 8770,
+                "port": 5050,
                 "env_dir": cfg_root / "truetrack-config",
                 "local_env": (
                     "# Окружение truetrack\n"
-                    "TRUETRACK_PORT=\"8770\"\n"
-                    "TRUETRACK_DEMO_MODE=\"0\"\n"
+                    "TRUETRACK_HOME=\"~/.truetrack\"\n"
                 ),
                 "extra_file": (
                     "settings.json",
@@ -320,13 +320,11 @@ class MockSystemdBackend(ServiceBackend):
                 "uptime": None,
                 "cpu": 0.0,
                 "mem": 0.0,
-                "port": 8795,
+                "port": 8786,
                 "env_dir": cfg_root / "report-writer-config",
                 "local_env": (
                     "# Конфигурация report-writer\n"
-                    "REPORT_OUTPUT_DIR=\"./reports\"\n"
-                    "REPORT_LLM_ENDPOINT=\"http://127.0.0.1:8090/v1\"\n"
-                    "REPORT_SCHEDULE_CRON=\"0 18 * * 5\"\n"
+                    "REPORTS_DEBUG=\"0\"\n"
                 ),
                 "extra_file": (
                     "config.toml",

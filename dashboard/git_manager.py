@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import shutil
 from pathlib import Path
 from typing import List, Optional, Tuple
 
@@ -92,8 +93,12 @@ async def run_git_update(
         return GitUpdateResult(ok=False, steps=steps, output="\n\n".join(chunks), git=status)
 
     if install_deps:
-        req_file = Path(working_dir) / "requirements.txt"
-        venv_py = Path(working_dir) / ".venv" / "bin" / "python"
+        root = Path(working_dir)
+        req_file = root / "requirements.txt"
+        venv_py = root / ".venv" / "bin" / "python"
+        backend_pyproject = root / "backend" / "pyproject.toml"
+        backend_venv_py = root / "backend" / ".venv" / "bin" / "python"
+
         if req_file.is_file() and venv_py.is_file():
             steps.append("pip install -r requirements.txt")
             rc_pip, out_pip = await _run_cmd(
@@ -105,8 +110,34 @@ async def run_git_update(
             if rc_pip != 0:
                 status = await get_git_status(working_dir)
                 return GitUpdateResult(ok=False, steps=steps, output="\n\n".join(chunks), git=status)
+        elif backend_pyproject.is_file() and backend_venv_py.is_file():
+            steps.append("pip install -e backend")
+            rc_pip, out_pip = await _run_cmd(
+                [str(backend_venv_py), "-m", "pip", "install", "--quiet", "--no-cache-dir", "-e", str(root / "backend")],
+                working_dir,
+                timeout=240,
+            )
+            chunks.append(f"$ {backend_venv_py} -m pip install -e backend\n{out_pip or 'OK'}")
+            if rc_pip != 0:
+                status = await get_git_status(working_dir)
+                return GitUpdateResult(ok=False, steps=steps, output="\n\n".join(chunks), git=status)
+
+            web_pkg = root / "web" / "package.json"
+            if web_pkg.is_file() and shutil.which("npm"):
+                steps.append("npm ci && npm run build (web)")
+                rc_ci, out_ci = await _run_cmd(["npm", "ci", "--no-audit", "--no-fund"], str(root / "web"), timeout=240)
+                if rc_ci == 0:
+                    rc_b, out_b = await _run_cmd(["npm", "run", "build"], str(root / "web"), timeout=240)
+                    chunks.append(f"$ (cd web && npm ci && npm run build)\n{out_b or 'OK'}")
+                    if rc_b != 0:
+                        status = await get_git_status(working_dir)
+                        return GitUpdateResult(ok=False, steps=steps, output="\n\n".join(chunks), git=status)
+                else:
+                    chunks.append(f"$ (cd web && npm ci)\n{out_ci}")
+                    status = await get_git_status(working_dir)
+                    return GitUpdateResult(ok=False, steps=steps, output="\n\n".join(chunks), git=status)
         else:
-            chunks.append("Skipped pip install: .venv/bin/python or requirements.txt not found.")
+            chunks.append("Skipped dependency install: no .venv + requirements.txt or backend/pyproject.toml found.")
 
     status = await get_git_status(working_dir)
     return GitUpdateResult(ok=True, steps=steps, output="\n\n".join(chunks), git=status)
