@@ -18,6 +18,7 @@ export function ServiceFormModal({ open, editing, onClose, onSubmit }: ServiceFo
   const [webUrl, setWebUrl] = useState("");
   const [healthUrl, setHealthUrl] = useState("");
   const [workingDir, setWorkingDir] = useState("");
+  const [logFile, setLogFile] = useState("");
   const [extraConfigs, setExtraConfigs] = useState("");
   const [tags, setTags] = useState("");
   const [pinned, setPinned] = useState(false);
@@ -34,6 +35,7 @@ export function ServiceFormModal({ open, editing, onClose, onSubmit }: ServiceFo
       setWebUrl(editing.web_url ?? "");
       setHealthUrl(editing.health_url ?? "");
       setWorkingDir(editing.working_dir ?? "");
+      setLogFile(editing.log_file ?? "");
       setExtraConfigs("");
       setTags(editing.tags.join(", "));
       setPinned(editing.pinned);
@@ -46,6 +48,7 @@ export function ServiceFormModal({ open, editing, onClose, onSubmit }: ServiceFo
       setWebUrl("");
       setHealthUrl("");
       setWorkingDir("");
+      setLogFile("");
       setExtraConfigs("");
       setTags("systemd");
       setPinned(false);
@@ -69,6 +72,7 @@ export function ServiceFormModal({ open, editing, onClose, onSubmit }: ServiceFo
         web_url: webUrl.trim() || null,
         health_url: healthUrl.trim() || null,
         working_dir: workingDir.trim() || null,
+        log_file: logFile.trim() || null,
         extra_config_files: extraConfigs
           .split("\n")
           .map((s) => s.trim())
@@ -196,6 +200,16 @@ export function ServiceFormModal({ open, editing, onClose, onSubmit }: ServiceFo
                 placeholder="/home/work/user/meetbot"
                 value={workingDir}
                 onChange={(e) => setWorkingDir(e.target.value)}
+              />
+            </label>
+
+            <label className="eu-field">
+              <span className="eu-field-label">LOG FILE PATH (OPTIONAL — BYPASSES JOURNALCTL)</span>
+              <input
+                className="eu-input"
+                placeholder="~/.local/state/eva-logs/meetbot.log"
+                value={logFile}
+                onChange={(e) => setLogFile(e.target.value)}
               />
             </label>
 

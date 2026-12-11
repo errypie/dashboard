@@ -21,6 +21,13 @@ from .config_manager import (
     validate_unit_name,
 )
 from .git_manager import get_git_status, run_git_update
+from .log_file import (
+    detect_systemd_log_directive,
+    get_default_log_dir,
+    patch_unit_for_file_logging,
+    read_log_file_tail,
+    stream_log_file,
+)
 from .mock_adapter import MockSystemdBackend
 from .models import (
     ActionRequest,
@@ -32,11 +39,14 @@ from .models import (
     ConfigSaveResult,
     DiscoveredUnit,
     DiscoverSyncResult,
+    EnableFileLoggingRequest,
+    EnableFileLoggingResponse,
     GitStatus,
     GitUpdateRequest,
     GitUpdateResult,
     HostTelemetry,
     LogEntry,
+    LogSourceInfo,
     ServiceCreateRequest,
     ServiceRecord,
     ServiceUpdateRequest,
@@ -213,6 +223,25 @@ class DashboardState:
             self.service_cpu_hist.setdefault(rec.id, deque(maxlen=HISTORY_LEN)).append(rt.cpu_percent)
             self.service_mem_hist.setdefault(rec.id, deque(maxlen=HISTORY_LEN)).append(rt.memory_mb)
 
+    def default_log_file_for(self, unit: str) -> str:
+        stem = normalize_unit(unit).removesuffix(".service")
+        base_dir = (
+            self.data_dir / "mock_fs" / "logs"
+            if isinstance(self.backend, MockSystemdBackend)
+            else get_default_log_dir()
+        )
+        return str((base_dir / f"{stem}.log").resolve())
+
+    def resolve_log_file(self, rec: ServiceRecord, unit_log_file: Optional[str]) -> Optional[str]:
+        if rec.log_file and rec.log_file.strip():
+            return os.path.abspath(expand_systemd_path(rec.log_file.strip()))
+        if unit_log_file and unit_log_file.strip():
+            return os.path.abspath(expand_systemd_path(unit_log_file.strip()))
+        candidate = Path(self.default_log_file_for(rec.unit))
+        if candidate.is_file():
+            return str(candidate)
+        return None
+
     async def build_service_view(self, rec: ServiceRecord) -> ServiceView:
         rt = await self.backend.get_runtime(rec.unit)
         port = rec.port or rt.port
@@ -239,6 +268,14 @@ class DashboardState:
 
         cpu_h = list(self.service_cpu_hist.get(rec.id, [rt.cpu_percent]))
         mem_h = list(self.service_mem_hist.get(rec.id, [rt.memory_mb]))
+        resolved_log_file = self.resolve_log_file(rec, rt.log_file)
+        log_source_type: Literal["file", "journalctl", "mock", "none"]
+        if resolved_log_file:
+            log_source_type = "file"
+        elif isinstance(self.backend, MockSystemdBackend):
+            log_source_type = "mock"
+        else:
+            log_source_type = "journalctl"
 
         return ServiceView(
             id=rec.id,
@@ -267,6 +304,8 @@ class DashboardState:
             working_dir=working_dir,
             unit_path=rt.unit_path,
             exec_start=rt.exec_start,
+            log_file=resolved_log_file,
+            log_source_type=log_source_type,
             config_files=config_files,
             git=git_status,
             cpu_history=cpu_h,
@@ -295,7 +334,20 @@ class DashboardState:
             )
             env_path = str((base_parent / f"{stem}-config" / "local.env").resolve())
 
-        unit_content = render_systemd_unit(req, resolved_env_file=env_path)
+        log_path: Optional[str] = None
+        if req.enable_file_logging:
+            if req.log_file_path and req.log_file_path.strip():
+                log_path = os.path.abspath(expand_systemd_path(req.log_file_path.strip()))
+            else:
+                log_path = self.default_log_file_for(unit_name)
+
+        directive = detect_systemd_log_directive() if self.backend.mode == "systemd" else "append"
+        unit_content = render_systemd_unit(
+            req,
+            resolved_env_file=env_path,
+            resolved_log_file=log_path,
+            log_directive=directive,
+        )
         return UnitPreviewResponse(
             unit=unit_name,
             unit_path=str(unit_path),
@@ -412,7 +464,20 @@ def create_app(
                     pass
                 steps.append(f"write {env_p}")
 
-        # 2. Write .service file into ~/.config/systemd/user/
+        # 2. Ensure log directory exists if file logging is enabled
+        if req.enable_file_logging:
+            log_target = (
+                Path(os.path.abspath(expand_systemd_path(req.log_file_path.strip())))
+                if req.log_file_path and req.log_file_path.strip()
+                else Path(state.default_log_file_for(preview.unit))
+            )
+            log_target.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                os.chmod(log_target.parent, 0o700)
+            except OSError:
+                pass
+
+        # 3. Write .service file into ~/.config/systemd/user/
         try:
             written = state.backend.write_unit_file(preview.unit, preview.unit_content, overwrite=req.overwrite)
         except FileExistsError as exc:
@@ -512,6 +577,112 @@ def create_app(
         rec = state.require_record(service_id)
         return await state.backend.control_unit(rec.unit, req.action)
 
+    @app.get("/api/services/{service_id}/logs/source", response_model=LogSourceInfo)
+    async def service_log_source(service_id: str) -> LogSourceInfo:
+        rec = state.require_record(service_id)
+        rt = await state.backend.get_runtime(rec.unit)
+        log_file = state.resolve_log_file(rec, rt.log_file)
+        suggested = state.default_log_file_for(rec.unit)
+        can_enable = bool(rt.unit_path and Path(rt.unit_path).is_file() and os.access(rt.unit_path, os.W_OK))
+
+        if log_file:
+            return LogSourceInfo(
+                source_type="file",
+                log_file=log_file,
+                file_exists=Path(log_file).is_file(),
+                journalctl_available=False,
+                journalctl_error=None,
+                can_enable_file_logging=can_enable,
+                suggested_log_file=suggested,
+            )
+
+        if isinstance(state.backend, MockSystemdBackend):
+            return LogSourceInfo(
+                source_type="mock",
+                log_file=None,
+                file_exists=False,
+                journalctl_available=False,
+                journalctl_error=None,
+                can_enable_file_logging=can_enable,
+                suggested_log_file=suggested,
+            )
+
+        j_ok, j_err = await state.backend.check_journalctl(rec.unit)
+        return LogSourceInfo(
+            source_type="journalctl" if j_ok else "none",
+            log_file=None,
+            file_exists=False,
+            journalctl_available=j_ok,
+            journalctl_error=j_err,
+            can_enable_file_logging=can_enable,
+            suggested_log_file=suggested,
+        )
+
+    @app.post("/api/services/{service_id}/logs/enable-file", response_model=EnableFileLoggingResponse)
+    async def enable_service_file_logging(
+        service_id: str,
+        req: EnableFileLoggingRequest,
+    ) -> EnableFileLoggingResponse:
+        rec = state.require_record(service_id)
+        rt = await state.backend.get_runtime(rec.unit)
+        if not rt.unit_path or not Path(rt.unit_path).is_file():
+            raise HTTPException(status_code=400, detail=f"Unit file for '{rec.unit}' not found on disk")
+
+        log_file = (
+            os.path.abspath(expand_systemd_path(req.log_file.strip()))
+            if req.log_file and req.log_file.strip()
+            else state.default_log_file_for(rec.unit)
+        )
+        lp = Path(log_file)
+        lp.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            os.chmod(lp.parent, 0o700)
+        except OSError:
+            pass
+        if not lp.exists():
+            lp.touch()
+            try:
+                os.chmod(lp, 0o600)
+            except OSError:
+                pass
+
+        orig_content = Path(rt.unit_path).read_text(encoding="utf-8", errors="replace")
+        directive = detect_systemd_log_directive() if state.backend.mode == "systemd" else "append"
+        patched_content, changed = patch_unit_for_file_logging(orig_content, log_file, directive=directive)
+
+        steps: List[str] = []
+        backup_name: Optional[str] = None
+        if changed:
+            allowed = await _allowed_configs(rec)
+            save_res = state.config_manager.write_config(
+                service_id=rec.id,
+                allowed_refs=allowed,
+                requested_path=rt.unit_path,
+                content=patched_content,
+                validate_syntax=True,
+            )
+            if not save_res.ok:
+                raise HTTPException(status_code=400, detail=save_res.message)
+            backup_name = save_res.backup_name
+            steps.append(f"patched {rt.unit_path} (StandardOutput/StandardError={directive}:{log_file})")
+
+        state.registry.update(rec.id, ServiceUpdateRequest(log_file=log_file))
+        reload_res = await state.backend.daemon_reload()
+        steps.append(f"daemon-reload: {'OK' if reload_res.ok else 'FAIL'}")
+
+        if req.restart_after:
+            act_res = await state.backend.control_unit(rec.unit, "restart")
+            steps.append(f"restart {rec.unit}: {'OK' if act_res.ok else 'FAIL'}")
+
+        return EnableFileLoggingResponse(
+            ok=True,
+            unit=rec.unit,
+            log_file=log_file,
+            backup_name=backup_name,
+            steps=steps,
+            message=f"Файловое логирование включено: {log_file}",
+        )
+
     @app.get("/api/services/{service_id}/logs", response_model=List[LogEntry])
     async def service_logs(
         service_id: str,
@@ -520,6 +691,10 @@ def create_app(
         search: Optional[str] = Query(default=None),
     ) -> List[LogEntry]:
         rec = state.require_record(service_id)
+        rt = await state.backend.get_runtime(rec.unit)
+        log_file = state.resolve_log_file(rec, rt.log_file)
+        if log_file:
+            return read_log_file_tail(log_file, rec.unit, lines=lines, level=level, search=search)
         return await state.backend.get_logs(rec.unit, lines=lines, level=level, search=search)
 
     @app.get("/api/services/{service_id}/logs/stream")
@@ -528,10 +703,17 @@ def create_app(
         lines: int = Query(default=80, ge=1, le=500),
     ) -> StreamingResponse:
         rec = state.require_record(service_id)
+        rt = await state.backend.get_runtime(rec.unit)
+        log_file = state.resolve_log_file(rec, rt.log_file)
 
         async def event_gen():
             yield "retry: 2000\n\n"
-            async for entry in state.backend.stream_logs(rec.unit, lines=lines):
+            source = (
+                stream_log_file(log_file, rec.unit, lines=lines)
+                if log_file
+                else state.backend.stream_logs(rec.unit, lines=lines)
+            )
+            async for entry in source:
                 payload = json.dumps(entry.model_dump(), ensure_ascii=False)
                 yield f"data: {payload}\n\n"
 
@@ -551,7 +733,13 @@ def create_app(
         lines: int = Query(default=1000, ge=1, le=5000),
     ) -> PlainTextResponse:
         rec = state.require_record(service_id)
-        entries = await state.backend.get_logs(rec.unit, lines=lines)
+        rt = await state.backend.get_runtime(rec.unit)
+        log_file = state.resolve_log_file(rec, rt.log_file)
+        entries = (
+            read_log_file_tail(log_file, rec.unit, lines=lines)
+            if log_file
+            else await state.backend.get_logs(rec.unit, lines=lines)
+        )
         text = "\n".join(f"{e.timestamp} [{e.level}] {e.unit}: {e.message}" for e in entries) + "\n"
         return PlainTextResponse(
             content=text,

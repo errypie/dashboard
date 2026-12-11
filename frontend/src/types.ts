@@ -99,6 +99,8 @@ export interface ServiceView {
   working_dir: string | null;
   unit_path: string | null;
   exec_start: string | null;
+  log_file: string | null;
+  log_source_type: "file" | "journalctl" | "mock" | "none";
   config_files: ConfigFileRef[];
   git: GitStatus;
 
@@ -164,6 +166,7 @@ export interface ServiceFormPayload {
   web_url: string | null;
   health_url: string | null;
   working_dir: string | null;
+  log_file: string | null;
   extra_config_files: string[];
   tags: string[];
   pinned: boolean;
@@ -181,6 +184,8 @@ export interface UnitCreatePayload {
   health_url: string | null;
   env_file_path: string | null;
   env_file_content: string | null;
+  log_file_path?: string | null;
+  enable_file_logging?: boolean;
   environment: Record<string, string>;
   restart_policy: RestartPolicy;
   restart_sec: number;
@@ -210,4 +215,23 @@ export interface UnitCreateResponse {
   steps: string[];
   message: string;
   service: ServiceView | null;
+}
+
+export interface LogSourceInfo {
+  source_type: "file" | "journalctl" | "mock" | "none";
+  log_file: string | null;
+  file_exists: boolean;
+  journalctl_available: boolean;
+  journalctl_error: string | null;
+  can_enable_file_logging: boolean;
+  suggested_log_file: string | null;
+}
+
+export interface EnableFileLoggingResponse {
+  ok: boolean;
+  unit: string;
+  log_file: string;
+  backup_name: string | null;
+  steps: string[];
+  message: string;
 }

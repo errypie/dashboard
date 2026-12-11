@@ -74,7 +74,12 @@ def expand_systemd_path(raw: str) -> str:
     return os.path.expanduser(val)
 
 
-def render_systemd_unit(req: UnitCreateRequest, resolved_env_file: Optional[str] = None) -> str:
+def render_systemd_unit(
+    req: UnitCreateRequest,
+    resolved_env_file: Optional[str] = None,
+    resolved_log_file: Optional[str] = None,
+    log_directive: str = "append",
+) -> str:
     """Render a clean systemd --user .service unit matching meetbot/install.sh conventions."""
     desc = req.description.strip() or f"{req.name.strip()} — локальный сервис"
     wd = req.working_dir.strip()
@@ -102,6 +107,9 @@ def render_systemd_unit(req: UnitCreateRequest, resolved_env_file: Optional[str]
             lines.append(f"Environment={key}={safe_val}")
 
     lines.append(f"ExecStart={exec_start}")
+    if resolved_log_file:
+        lines.append(f"StandardOutput={log_directive}:{resolved_log_file}")
+        lines.append(f"StandardError={log_directive}:{resolved_log_file}")
     lines.append(f"Restart={req.restart_policy}")
     if req.restart_policy != "no":
         lines.append(f"RestartSec={req.restart_sec}")
@@ -160,6 +168,7 @@ def parse_unit_file(unit_path: str) -> Dict[str, object]:
         "exec_start": None,
         "env_files": [],
         "port": None,
+        "log_file": None,
     }
     p = Path(unit_path)
     if not p.is_file():
@@ -206,6 +215,14 @@ def parse_unit_file(unit_path: str) -> Dict[str, object]:
                 cand = int(m_env.group(1))
                 if 1 <= cand <= 65535:
                     env_port = cand
+        elif line.startswith("StandardOutput=") or line.startswith("StandardError="):
+            val = line.split("=", 1)[1].strip()
+            for prefix in ("append:", "file:", "truncate:"):
+                if val.startswith(prefix):
+                    expanded = expand_systemd_path(val[len(prefix) :])
+                    if expanded and not result["log_file"]:
+                        result["log_file"] = expanded
+                    break
 
     if result["port"] is None and env_port is not None:
         result["port"] = env_port

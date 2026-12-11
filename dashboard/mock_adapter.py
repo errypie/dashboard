@@ -478,6 +478,17 @@ class MockSystemdBackend(ServiceBackend):
             pid=state.pid,
         )
         state.logs.append(entry)
+        # If this unit has StandardOutput=append:/... or file:/... configured, also write to that log file!
+        parsed = parse_unit_file(str(state.unit_path))
+        log_file = parsed.get("log_file")
+        if log_file:
+            try:
+                lp = Path(str(log_file))
+                lp.parent.mkdir(parents=True, exist_ok=True)
+                with lp.open("a", encoding="utf-8") as f:
+                    f.write(f"{entry.timestamp} [{entry.level}] {entry.message}\n")
+            except OSError:
+                pass
         for q in list(self._subscribers.get(state.unit, [])):
             try:
                 q.put_nowait(entry)
@@ -533,6 +544,7 @@ class MockSystemdBackend(ServiceBackend):
             unit_path=str(st.unit_path),
             exec_start=parsed.get("exec_start"),  # type: ignore[arg-type]
             port=parsed.get("port") or st.port,  # type: ignore[arg-type]
+            log_file=parsed.get("log_file"),  # type: ignore[arg-type]
             env_files=[str(x) for x in parsed.get("env_files", [])],  # type: ignore[union-attr]
         )
 

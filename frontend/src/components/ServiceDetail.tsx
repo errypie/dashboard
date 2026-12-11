@@ -359,6 +359,12 @@ export function ServiceDetail({
                       <td className="eu-td-mono break-all">{service.exec_start ?? "—"}</td>
                     </tr>
                     <tr>
+                      <td>LOG SOURCE</td>
+                      <td className="eu-td-mono break-all">
+                        {service.log_file ? `FILE: ${service.log_file}` : service.log_source_type.toUpperCase()}
+                      </td>
+                    </tr>
+                    <tr>
                       <td>WEB / HEALTH ENDPOINT</td>
                       <td className="eu-td-mono break-all">
                         {service.web_url ?? "—"}
@@ -384,7 +390,15 @@ export function ServiceDetail({
             </div>
           )}
 
-          {tab === "logs" && <LiveLogsPanel serviceId={service.id} unit={service.unit} />}
+          {tab === "logs" && (
+            <LiveLogsPanel
+              serviceId={service.id}
+              unit={service.unit}
+              isSelf={service.is_self}
+              onRefreshService={onRefresh}
+              onNotify={onNotify}
+            />
+          )}
 
           {tab === "configs" && (
             <ConfigEditorPanel

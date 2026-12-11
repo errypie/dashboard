@@ -103,6 +103,7 @@ class ServiceRecord(BaseModel):
     web_url: Optional[str] = None
     health_url: Optional[str] = None
     working_dir: Optional[str] = None
+    log_file: Optional[str] = None
     extra_config_files: List[str] = Field(default_factory=list)
     tags: List[str] = Field(default_factory=list)
     pinned: bool = False
@@ -118,6 +119,7 @@ class ServiceCreateRequest(BaseModel):
     web_url: Optional[str] = None
     health_url: Optional[str] = None
     working_dir: Optional[str] = None
+    log_file: Optional[str] = None
     extra_config_files: List[str] = Field(default_factory=list)
     tags: List[str] = Field(default_factory=list)
     pinned: bool = False
@@ -132,9 +134,34 @@ class ServiceUpdateRequest(BaseModel):
     web_url: Optional[str] = None
     health_url: Optional[str] = None
     working_dir: Optional[str] = None
+    log_file: Optional[str] = None
     extra_config_files: Optional[List[str]] = None
     tags: Optional[List[str]] = None
     pinned: Optional[bool] = None
+
+
+class LogSourceInfo(BaseModel):
+    source_type: Literal["file", "journalctl", "mock", "none"]
+    log_file: Optional[str] = None
+    file_exists: bool = False
+    journalctl_available: bool = False
+    journalctl_error: Optional[str] = None
+    can_enable_file_logging: bool = False
+    suggested_log_file: Optional[str] = None
+
+
+class EnableFileLoggingRequest(BaseModel):
+    log_file: Optional[str] = None
+    restart_after: bool = True
+
+
+class EnableFileLoggingResponse(BaseModel):
+    ok: bool
+    unit: str
+    log_file: str
+    backup_name: Optional[str] = None
+    steps: List[str] = Field(default_factory=list)
+    message: str
 
 
 class UnitCreateRequest(BaseModel):
@@ -151,6 +178,8 @@ class UnitCreateRequest(BaseModel):
     health_url: Optional[str] = None
     env_file_path: Optional[str] = None
     env_file_content: Optional[str] = None
+    log_file_path: Optional[str] = None
+    enable_file_logging: bool = True
     environment: Dict[str, str] = Field(default_factory=lambda: {"PYTHONUNBUFFERED": "1"})
     restart_policy: RestartPolicy = "on-failure"
     restart_sec: int = Field(default=5, ge=0, le=300)
@@ -220,6 +249,8 @@ class ServiceView(BaseModel):
     working_dir: Optional[str] = None
     unit_path: Optional[str] = None
     exec_start: Optional[str] = None
+    log_file: Optional[str] = None
+    log_source_type: Literal["file", "journalctl", "mock", "none"] = "journalctl"
     config_files: List[ConfigFileRef] = Field(default_factory=list)
     git: GitStatus = Field(default_factory=GitStatus)
 

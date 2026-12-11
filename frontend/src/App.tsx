@@ -180,6 +180,7 @@ export function App() {
         web_url: u.port ? `http://127.0.0.1:${u.port}` : null,
         health_url: null,
         working_dir: u.working_dir,
+        log_file: null,
         extra_config_files: [],
         tags: ["systemd", "discovered"],
         pinned: false,

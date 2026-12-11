@@ -5,10 +5,12 @@ import type {
   ConfigSaveResult,
   DiscoveredUnit,
   DiscoverSyncResult,
+  EnableFileLoggingResponse,
   GitStatus,
   GitUpdateResult,
   HostTelemetry,
   LogEntry,
+  LogSourceInfo,
   ServiceAction,
   ServiceFormPayload,
   ServiceView,
@@ -76,6 +78,13 @@ export const api = {
       body: JSON.stringify({ action }),
     }),
 
+  getLogSource: (id: string) =>
+    req<LogSourceInfo>(`/api/services/${encodeURIComponent(id)}/logs/source`),
+  enableFileLogging: (id: string, log_file: string | null = null, restart_after = true) =>
+    req<EnableFileLoggingResponse>(`/api/services/${encodeURIComponent(id)}/logs/enable-file`, {
+      method: "POST",
+      body: JSON.stringify({ log_file, restart_after }),
+    }),
   getLogs: (id: string, params: { lines?: number; level?: string; search?: string } = {}) => {
     const q = new URLSearchParams();
     if (params.lines) q.set("lines", String(params.lines));

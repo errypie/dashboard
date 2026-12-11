@@ -206,3 +206,39 @@ def test_parse_unit_file_edge_cases(tmp_path: Path) -> None:
     assert parsed["port"] == 8833
     assert len(parsed["env_files"]) == 1
 
+
+def test_enable_file_logging_without_journalctl(tmp_path: Path) -> None:
+    with make_client(tmp_path) as client:
+        src_before = client.get("/api/services/meetbot/logs/source").json()
+        assert src_before["source_type"] == "mock"
+        assert src_before["can_enable_file_logging"] is True
+
+        enabled = client.post(
+            "/api/services/meetbot/logs/enable-file",
+            json={"restart_after": True},
+        )
+        assert enabled.status_code == 200
+        e_data = enabled.json()
+        assert e_data["ok"] is True
+        assert e_data["backup_name"] is not None
+        log_path = Path(e_data["log_file"])
+        assert log_path.is_file()
+
+        # Verify source switched to file
+        src_after = client.get("/api/services/meetbot/logs/source").json()
+        assert src_after["source_type"] == "file"
+        assert src_after["log_file"] == str(log_path)
+
+        # Append real log lines and verify tail reading + level parsing + filtering
+        with log_path.open("a", encoding="utf-8") as f:
+            f.write("2026-12-11T12:00:00Z INFO Service booted on 8780\n")
+            f.write("2026-12-11T12:00:01Z ERROR Kerberos ticket expired\n")
+
+        all_logs = client.get("/api/services/meetbot/logs", params={"lines": 50}).json()
+        assert any("Service booted on 8780" in x["message"] for x in all_logs)
+        err_logs = client.get("/api/services/meetbot/logs", params={"lines": 50, "level": "ERROR"}).json()
+        assert len(err_logs) == 1
+        assert err_logs[0]["level"] == "ERROR"
+        assert "Kerberos ticket expired" in err_logs[0]["message"]
+
+

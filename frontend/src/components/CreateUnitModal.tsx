@@ -113,6 +113,7 @@ export function CreateUnitModal({
       health_url: healthUrl.trim() || null,
       env_file_path: envFilePath.trim() || null,
       env_file_content: envFileContent,
+      enable_file_logging: true,
       environment: { PYTHONUNBUFFERED: "1" },
       restart_policy: restartPolicy,
       restart_sec: restartSec,

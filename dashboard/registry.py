@@ -96,6 +96,7 @@ class ServiceRegistry:
             web_url=web_url,
             health_url=req.health_url,
             working_dir=req.working_dir.strip() if req.working_dir else None,
+            log_file=req.log_file.strip() if req.log_file else None,
             extra_config_files=[p.strip() for p in req.extra_config_files if p.strip()],
             tags=[t.strip() for t in req.tags if t.strip()],
             pinned=req.pinned,

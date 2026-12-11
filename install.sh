@@ -7,6 +7,7 @@ trap 'status=$?; printf "Ошибка: install.sh, строка %s, код %s\n"
 
 CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}"
 UNIT_DIR="$CONFIG_DIR/systemd/user"
+LOG_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/eva-logs"
 DEFAULT_PORT=8790
 DEFAULT_GIT_BASE="https://github.com/errypie"
 
@@ -112,9 +113,23 @@ write_env() {
     )
 }
 
+systemd_log_mode() {
+    local ver
+    ver=$(systemctl --version 2>/dev/null | head -n 1 | sed -n 's/^systemd \([0-9][0-9]*\).*/\1/p')
+    if [ -n "$ver" ] && [ "$ver" -lt 240 ]; then
+        printf 'file'
+    else
+        printf 'append'
+    fi
+}
+
 write_unit() {
     local python=$1 app_dir=$2 port=$3
-    mkdir -p "$UNIT_DIR"
+    local log_mode log_file
+    mkdir -p "$UNIT_DIR" "$LOG_DIR"
+    chmod 700 "$LOG_DIR"
+    log_mode=$(systemd_log_mode)
+    log_file="$LOG_DIR/eva-dashboard.log"
     cat > "$UNIT_DIR/eva-dashboard.service" <<EOF
 [Unit]
 Description=MAGI Dashboard — управление локальными systemd --user сервисами
@@ -125,6 +140,8 @@ EnvironmentFile=$ENV_DIR/install.env
 EnvironmentFile=-$ENV_DIR/local.env
 Environment=PYTHONUNBUFFERED=1
 ExecStart=$(unit_quote "$python") -m dashboard --port $port --mode systemd
+StandardOutput=$log_mode:$log_file
+StandardError=$log_mode:$log_file
 Restart=on-failure
 RestartSec=5
 NoNewPrivileges=true

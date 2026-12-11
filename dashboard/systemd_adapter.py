@@ -51,6 +51,7 @@ class UnitRuntime:
     unit_path: Optional[str] = None
     exec_start: Optional[str] = None
     port: Optional[int] = None
+    log_file: Optional[str] = None
     env_files: List[str] = field(default_factory=list)
 
 
@@ -147,6 +148,10 @@ class ServiceBackend(abc.ABC):
     @abc.abstractmethod
     def stream_logs(self, unit: str, lines: int = 80) -> AsyncIterator[LogEntry]:
         raise NotImplementedError
+
+    async def check_journalctl(self, unit: str) -> Tuple[bool, Optional[str]]:
+        _ = unit
+        return False, "mock mode"
 
     async def check_health(
         self,
@@ -370,6 +375,7 @@ class RealSystemdBackend(ServiceBackend):
             unit_path=unit_path,
             exec_start=parsed.get("exec_start"),  # type: ignore[arg-type]
             port=parsed.get("port"),  # type: ignore[arg-type]
+            log_file=parsed.get("log_file"),  # type: ignore[arg-type]
             env_files=[str(x) for x in parsed.get("env_files", [])],  # type: ignore[union-attr]
         )
 
@@ -430,6 +436,20 @@ class RealSystemdBackend(ServiceBackend):
             message=str(msg),
             pid=pid,
         )
+
+    async def check_journalctl(self, unit: str) -> Tuple[bool, Optional[str]]:
+        if not shutil.which("journalctl"):
+            return False, "journalctl binary not found"
+        rc, out = await self._run(
+            ["journalctl", "--user", "-u", unit, "-n", "1", "--no-pager"],
+            timeout=5,
+        )
+        lower = out.lower()
+        if rc != 0:
+            return False, out or f"journalctl exited with code {rc}"
+        if "no journal files were found" in lower or "permission denied" in lower or "not seeing messages" in lower:
+            return False, out
+        return True, None
 
     async def get_logs(
         self,
