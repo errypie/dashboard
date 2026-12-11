@@ -311,11 +311,13 @@ export function ServiceDetail({
                   xKey="t"
                   series={[{ key: "cpu", label: "CPU %", tone: "amber" }]}
                   limit={85}
+                  max={100}
+                  ticks={5}
                   alarm={["HIGH LOAD", "CPU LIMIT"]}
                   title="CPU TELEMETRY TRACE"
                   titleJp="演算波形"
                   height={210}
-                  formatY={(v) => `${v}%`}
+                  formatY={(v) => `${Math.round(v)}%`}
                   status={[
                     { label: "CURRENT", value: `${service.cpu_percent.toFixed(1)}%`, tone: "amber" },
                     { label: "STATE", value: service.active_state.toUpperCase(), tone: isFailed ? "red" : "mint" },
@@ -326,6 +328,7 @@ export function ServiceDetail({
                   data={traceData}
                   xKey="t"
                   series={[{ key: "mem", label: "RAM MB", tone: "mint" }]}
+                  ticks={5}
                   title="MEMORY FOOTPRINT TRACE"
                   titleJp="記憶領域"
                   height={210}

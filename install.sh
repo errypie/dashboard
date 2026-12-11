@@ -19,7 +19,8 @@ usage() {
   --root DIR        куда ставить (по умолчанию рядом с dashboard или /home/work/<пользователь>)
   --port PORT       порт веб-интерфейса и API (по умолчанию 8790)
   --pip-index URL   внутреннее зеркало пакетов pip
-  --update          обновить репозиторий, зависимости и пересобрать UI (если установлен npm)
+  --update          обновить репозиторий и зависимости Python (фронт берётся готовый из web/)
+  --rebuild-web     принудительно пересобрать фронтенд из frontend/ (требует npm)
   --uninstall       остановить и удалить systemd-сервис, код и конфиги остаются
   -h, --help        эта справка
 EOF
@@ -175,7 +176,7 @@ uninstall() {
 }
 
 main() {
-    GIT_BASE="" ROOT="" PORT="" UPDATE=0
+    GIT_BASE="" ROOT="" PORT="" UPDATE=0 REBUILD_WEB=0
     while [ $# -gt 0 ]; do
         case $1 in
             --git-base) GIT_BASE=${2%/}; shift 2 ;;
@@ -183,6 +184,7 @@ main() {
             --port) PORT=$2; shift 2 ;;
             --pip-index) export PIP_INDEX_URL=$2; shift 2 ;;
             --update) UPDATE=1; shift ;;
+            --rebuild-web) REBUILD_WEB=1; shift ;;
             --uninstall) uninstall; return ;;
             -h|--help) usage; return ;;
             *) usage >&2; die "неизвестный параметр $1" ;;
@@ -224,11 +226,15 @@ main() {
     say "Устанавливаю зависимости Python"
     "$venv/bin/python" -m pip install --quiet --no-cache-dir -r "$app_dir/requirements.txt"
 
-    if [ ! -f "$app_dir/web/index.html" ] || [ "$UPDATE" = 1 ]; then
+    if [ ! -f "$app_dir/web/index.html" ] || [ "$REBUILD_WEB" = 1 ]; then
         if command -v npm >/dev/null && [ -d "$app_dir/frontend" ]; then
             say "Собираю фронтенд (EVA-UI)"
             (cd "$app_dir/frontend" && npm ci --no-audit --no-fund && npm run build)
+        else
+            [ -f "$app_dir/web/index.html" ] || die "нет собранного $app_dir/web/index.html и не найден npm"
         fi
+    else
+        echo "Использую заранее собранный фронтенд: $app_dir/web (npm не требуется)"
     fi
 
     say "Настраиваю systemd --user"

@@ -26,10 +26,12 @@
 cd frontend && npm run dev
 ```
 
-### 3. Сборка UI в `web/`
+### 3. Сборка UI в `web/` (для разработки)
 ```bash
-cd frontend && npm run build
+cd frontend && npm ci && npm run build
 ```
+> Собранный бандл `web/` заранее коммитится в репозиторий, поэтому на Linux при `./install.sh` и `./install.sh --update` вызов `npm` не требуется (принудительная пересборка — `./install.sh --rebuild-web`).
+> Все зависимости в `frontend/package.json` закреплены точно и собраны с `--before=2026-11-19` без уязвимостей (`npm audit`: 0 vulnerabilities), чтобы проходить корпоративный WAF.
 
 ## Установка на Linux как `systemd --user` сервис
 

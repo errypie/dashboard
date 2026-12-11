@@ -75,8 +75,20 @@ KNOWN_UNIT_PRESETS: Dict[str, Dict[str, object]] = {
         "tags": ["systemd", "llm", "proxy"],
         "pinned": True,
     },
+    "gigacode-serve.service": {
+        "name": "GIGACODE-SERVE",
+        "category": "ai-gateway",
+        "tags": ["systemd", "llm", "gigacode"],
+        "pinned": True,
+    },
     "mail-tools.service": {
         "name": "MAIL-TOOLS",
+        "category": "automation",
+        "tags": ["systemd", "mail"],
+        "pinned": True,
+    },
+    "mailbot.service": {
+        "name": "MAILBOT",
         "category": "automation",
         "tags": ["systemd", "mail"],
         "pinned": True,
