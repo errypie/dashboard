@@ -13,7 +13,13 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from .config_manager import ConfigManager
+from .config_manager import (
+    ConfigManager,
+    expand_systemd_path,
+    render_systemd_unit,
+    validate_config_syntax,
+    validate_unit_name,
+)
 from .git_manager import get_git_status, run_git_update
 from .mock_adapter import MockSystemdBackend
 from .models import (
@@ -25,6 +31,7 @@ from .models import (
     ConfigSaveRequest,
     ConfigSaveResult,
     DiscoveredUnit,
+    DiscoverSyncResult,
     GitStatus,
     GitUpdateRequest,
     GitUpdateResult,
@@ -34,11 +41,55 @@ from .models import (
     ServiceRecord,
     ServiceUpdateRequest,
     ServiceView,
+    UnitCreateRequest,
+    UnitCreateResponse,
+    UnitPreviewResponse,
 )
 from .registry import ServiceRegistry, normalize_unit
 from .systemd_adapter import RealSystemdBackend, ServiceBackend, is_systemd_user_available
 
 HISTORY_LEN = 24
+SELF_UNITS = {"eva-dashboard.service", "dashboard.service"}
+
+# Smart metadata defaults applied during automatic Linux systemd --user discovery
+KNOWN_UNIT_PRESETS: Dict[str, Dict[str, object]] = {
+    "meetbot.service": {
+        "name": "MEETBOT",
+        "category": "assistant",
+        "tags": ["systemd", "python", "exchange", "gigacode"],
+        "pinned": True,
+    },
+    "gigaserve.service": {
+        "name": "GIGASERVE",
+        "category": "ai-gateway",
+        "tags": ["systemd", "llm", "proxy"],
+        "pinned": True,
+    },
+    "mail-tools.service": {
+        "name": "MAIL-TOOLS",
+        "category": "automation",
+        "tags": ["systemd", "mail"],
+        "pinned": True,
+    },
+    "truetrack.service": {
+        "name": "TRUETRACK",
+        "category": "analytics",
+        "tags": ["systemd", "jira", "react"],
+        "pinned": False,
+    },
+    "report-writer.service": {
+        "name": "REPORT-WRITER",
+        "category": "reporting",
+        "tags": ["systemd", "reports"],
+        "pinned": False,
+    },
+    "eva-dashboard.service": {
+        "name": "EVA-DASHBOARD",
+        "category": "command",
+        "tags": ["systemd", "self"],
+        "pinned": False,
+    },
+}
 
 
 class DashboardState:
@@ -67,6 +118,7 @@ class DashboardState:
         self.data_dir = data_dir
         self.data_dir.mkdir(parents=True, exist_ok=True)
 
+        self._is_first_boot = not (self.data_dir / "services.json").is_file()
         self.registry = ServiceRegistry(self.data_dir / "services.json")
         self.config_manager = ConfigManager(self.data_dir / "backups")
 
@@ -83,7 +135,52 @@ class DashboardState:
         self.service_mem_hist: Dict[str, Deque[float]] = {}
         self._sampler_task: Optional[asyncio.Task[None]] = None
 
+    async def auto_import_discovered_units(self) -> DiscoverSyncResult:
+        """Import all unregistered *.service units found in systemd --user dir."""
+        registered = {normalize_unit(r.unit) for r in self.registry.list_all()}
+        discovered = await self.backend.discover_units(registered)
+        imported_units: List[str] = []
+
+        for item in discovered:
+            if item.already_registered:
+                continue
+            preset = KNOWN_UNIT_PRESETS.get(item.unit, {})
+            display_name = str(preset.get("name") or item.suggested_id.upper())
+            category = str(preset.get("category") or "service")
+            tags = list(preset.get("tags") or ["systemd", "auto-discovered"])  # type: ignore[arg-type]
+            pinned = bool(preset.get("pinned", False))
+            self.registry.create(
+                ServiceCreateRequest(
+                    id=item.suggested_id,
+                    name=display_name,
+                    unit=item.unit,
+                    description=item.description,
+                    category=category,
+                    port=item.port,
+                    web_url=f"http://127.0.0.1:{item.port}" if item.port else None,
+                    working_dir=item.working_dir,
+                    tags=tags,
+                    pinned=pinned,
+                )
+            )
+            imported_units.append(item.unit)
+
+        if not self.registry.file_path.is_file():
+            self.registry.save()
+
+        return DiscoverSyncResult(
+            imported_count=len(imported_units),
+            imported_units=imported_units,
+            total_discovered=len(discovered),
+        )
+
     async def start_sampler(self) -> None:
+        # On first Linux startup with an empty services.json, auto-import all ~/.config/systemd/user/*.service units!
+        if self.backend.mode == "systemd" and self._is_first_boot and not self.registry.list_all():
+            try:
+                await self.auto_import_discovered_units()
+            except Exception:
+                pass
         if self._sampler_task is None or self._sampler_task.done():
             await self.sample_once()
             self._sampler_task = asyncio.create_task(self._sampler_loop())
@@ -152,6 +249,7 @@ class DashboardState:
             tags=rec.tags,
             pinned=rec.pinned,
             managed=True,
+            is_self=normalize_unit(rec.unit) in SELF_UNITS,
             active_state=rt.active_state,
             sub_state=rt.sub_state,
             enabled=rt.enabled,
@@ -181,6 +279,32 @@ class DashboardState:
             raise HTTPException(status_code=404, detail=f"Service '{service_id}' not found")
         return rec
 
+    def build_unit_preview(self, req: UnitCreateRequest) -> UnitPreviewResponse:
+        unit_name = validate_unit_name(req.unit)
+        unit_path = self.backend.unit_dir() / unit_name
+        env_path: Optional[str] = None
+        env_content = req.env_file_content
+        if req.env_file_path and req.env_file_path.strip():
+            env_path = os.path.abspath(expand_systemd_path(req.env_file_path.strip()))
+        elif env_content is not None and env_content.strip():
+            stem = unit_name.removesuffix(".service")
+            base_parent = (
+                self.data_dir / "mock_fs" / "configs"
+                if isinstance(self.backend, MockSystemdBackend)
+                else Path(expand_systemd_path(req.working_dir)).parent
+            )
+            env_path = str((base_parent / f"{stem}-config" / "local.env").resolve())
+
+        unit_content = render_systemd_unit(req, resolved_env_file=env_path)
+        return UnitPreviewResponse(
+            unit=unit_name,
+            unit_path=str(unit_path),
+            unit_content=unit_content,
+            env_file_path=env_path,
+            env_file_content=env_content,
+            exists=unit_path.is_file(),
+        )
+
 
 def create_app(
     mode: Literal["auto", "systemd", "mock"] = "auto",
@@ -197,7 +321,7 @@ def create_app(
         finally:
             await state.stop_sampler()
 
-    app = FastAPI(title="MAGI Local Service Command", version="0.1.0", lifespan=lifespan)
+    app = FastAPI(title="MAGI Local Service Command", version="0.2.0", lifespan=lifespan)
     app.state.dashboard = state
 
     app.add_middleware(
@@ -245,6 +369,114 @@ def create_app(
     async def discover_services() -> List[DiscoveredUnit]:
         registered = {normalize_unit(r.unit) for r in state.registry.list_all()}
         return await state.backend.discover_units(registered)
+
+    @app.post("/api/services/discover/import-all", response_model=DiscoverSyncResult)
+    async def import_all_discovered_services() -> DiscoverSyncResult:
+        return await state.auto_import_discovered_units()
+
+    @app.post("/api/units/preview", response_model=UnitPreviewResponse)
+    async def preview_systemd_unit(req: UnitCreateRequest) -> UnitPreviewResponse:
+        try:
+            return state.build_unit_preview(req)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/units/create", response_model=UnitCreateResponse, status_code=201)
+    async def create_systemd_unit(req: UnitCreateRequest) -> UnitCreateResponse:
+        try:
+            preview = state.build_unit_preview(req)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        if preview.env_file_path and preview.env_file_content is not None:
+            ok_env, err_env = validate_config_syntax("env", preview.env_file_content)
+            if not ok_env:
+                raise HTTPException(status_code=400, detail=err_env or "Invalid env file syntax")
+
+        steps: List[str] = []
+
+        # 1. Write optional local.env file (restricted permissions 0600)
+        if preview.env_file_path:
+            env_p = Path(preview.env_file_path)
+            env_p.parent.mkdir(parents=True, exist_ok=True)
+            if preview.env_file_content is not None or not env_p.exists():
+                body = (
+                    preview.env_file_content
+                    if preview.env_file_content is not None
+                    else f'# Переменные окружения для {preview.unit}: ИМЯ="значение"\n'
+                )
+                env_p.write_text(body, encoding="utf-8")
+                try:
+                    os.chmod(env_p, 0o600)
+                except OSError:
+                    pass
+                steps.append(f"write {env_p}")
+
+        # 2. Write .service file into ~/.config/systemd/user/
+        try:
+            written = state.backend.write_unit_file(preview.unit, preview.unit_content, overwrite=req.overwrite)
+        except FileExistsError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        steps.append(f"write {written}")
+
+        # 3. daemon-reload (+ optional enable / start)
+        reload_res = await state.backend.daemon_reload()
+        steps.append(f"daemon-reload: {'OK' if reload_res.ok else 'FAIL'}")
+
+        if req.enable_after:
+            en_res = await state.backend.control_unit(preview.unit, "enable")
+            steps.append(f"enable: {'OK' if en_res.ok else 'FAIL'}")
+
+        if req.start_after:
+            st_res = await state.backend.control_unit(preview.unit, "start")
+            steps.append(f"start: {'OK' if st_res.ok else 'FAIL'}")
+
+        # 4. Register (or update) in dashboard registry
+        existing = state.registry.find_by_unit(preview.unit)
+        web_url = req.web_url or (f"http://127.0.0.1:{req.port}" if req.port else None)
+        if existing:
+            rec = state.registry.update(
+                existing.id,
+                ServiceUpdateRequest(
+                    name=req.name,
+                    description=req.description,
+                    category=req.category,
+                    port=req.port,
+                    web_url=web_url,
+                    health_url=req.health_url,
+                    working_dir=expand_systemd_path(req.working_dir),
+                    tags=req.tags,
+                    pinned=req.pinned,
+                ),
+            )
+        else:
+            rec = state.registry.create(
+                ServiceCreateRequest(
+                    id=preview.unit.removesuffix(".service"),
+                    name=req.name,
+                    unit=preview.unit,
+                    description=req.description,
+                    category=req.category,
+                    port=req.port,
+                    web_url=web_url,
+                    health_url=req.health_url,
+                    working_dir=expand_systemd_path(req.working_dir),
+                    tags=req.tags,
+                    pinned=req.pinned,
+                )
+            )
+        view = await state.build_service_view(rec)
+        return UnitCreateResponse(
+            ok=True,
+            unit=preview.unit,
+            unit_path=str(written),
+            env_file_path=preview.env_file_path,
+            steps=steps,
+            message=f"Создан юнит {preview.unit} и зарегистрирован в дашборде",
+            service=view,
+        )
 
     @app.post("/api/services", response_model=ServiceView, status_code=201)
     async def create_service(req: ServiceCreateRequest) -> ServiceView:

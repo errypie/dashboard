@@ -16,7 +16,7 @@ from typing import AsyncIterator, Dict, List, Literal, Optional, Tuple
 import httpx
 import psutil
 
-from .config_manager import parse_unit_file
+from .config_manager import parse_unit_file, validate_unit_name
 from .models import ActionResult, DiscoveredUnit, HealthStatus, HostTelemetry, LogEntry, ServiceAction
 
 
@@ -30,6 +30,8 @@ PRIORITY_TO_LEVEL: Dict[str, Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITI
     "6": "INFO",
     "7": "DEBUG",
 }
+
+MAX_REASONABLE_MEM_BYTES = 1 << 50  # Guards against systemd UINT64_MAX sentinel ([not set])
 
 
 @dataclass
@@ -105,6 +107,16 @@ class ServiceBackend(abc.ABC):
     @abc.abstractmethod
     def unit_dir(self) -> Path:
         raise NotImplementedError
+
+    def write_unit_file(self, unit: str, content: str, overwrite: bool = False) -> Path:
+        norm = validate_unit_name(unit)
+        udir = self.unit_dir()
+        udir.mkdir(parents=True, exist_ok=True)
+        target = udir / norm
+        if target.exists() and not overwrite:
+            raise FileExistsError(f"Unit file already exists: {target}")
+        target.write_text(content, encoding="utf-8")
+        return target
 
     @abc.abstractmethod
     async def discover_units(self, registered_units: set[str]) -> List[DiscoveredUnit]:
@@ -196,10 +208,47 @@ class RealSystemdBackend(ServiceBackend):
     def __init__(self) -> None:
         self._unit_dir = get_systemd_user_unit_dir()
         self._env = os.environ.copy()
-        self._env.setdefault("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
+        uid = os.getuid() if hasattr(os, "getuid") else 1000
+        runtime_dir = self._env.setdefault("XDG_RUNTIME_DIR", f"/run/user/{uid}")
+        self._env.setdefault("DBUS_SESSION_BUS_ADDRESS", f"unix:path={runtime_dir}/bus")
+        # Cache psutil.Process instances by PID so cpu_percent(interval=None) measures real delta!
+        self._proc_cache: Dict[int, psutil.Process] = {}
 
     def unit_dir(self) -> Path:
         return self._unit_dir
+
+    def _measure_process(self, pid: int) -> Tuple[float, float, Optional[int]]:
+        """Measure CPU%, total RSS (MB, including direct children), and uptime seconds."""
+        try:
+            proc = self._proc_cache.get(pid)
+            if proc is None or not proc.is_running():
+                proc = psutil.Process(pid)
+                # Prime CPU counter on first sight
+                proc.cpu_percent(interval=None)
+                self._proc_cache[pid] = proc
+            cpu = float(proc.cpu_percent(interval=None))
+            rss_bytes = proc.memory_info().rss
+            for child in proc.children(recursive=True):
+                try:
+                    c_cached = self._proc_cache.get(child.pid)
+                    if c_cached is None:
+                        child.cpu_percent(interval=None)
+                        self._proc_cache[child.pid] = child
+                        c_cached = child
+                    cpu += float(c_cached.cpu_percent(interval=None))
+                    rss_bytes += c_cached.memory_info().rss
+                except (psutil.NoSuchProcess, psutil.AccessDenied):
+                    self._proc_cache.pop(child.pid, None)
+            uptime = max(0, int(time.time() - proc.create_time()))
+            # Trim stale PIDs occasionally
+            if len(self._proc_cache) > 128:
+                dead = [p for p, pr in self._proc_cache.items() if not pr.is_running()]
+                for p in dead:
+                    self._proc_cache.pop(p, None)
+            return round(cpu, 1), round(rss_bytes / (1024 * 1024), 1), uptime
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            self._proc_cache.pop(pid, None)
+            return 0.0, 0.0, None
 
     async def _run(self, args: List[str], timeout: float = 15.0) -> Tuple[int, str]:
         proc = await asyncio.create_subprocess_exec(
@@ -279,19 +328,18 @@ class RealSystemdBackend(ServiceBackend):
         mem_mb = 0.0
         mem_raw = data.get("MemoryCurrent", "")
         if mem_raw.isdigit():
-            mem_mb = round(int(mem_raw) / (1024 * 1024), 1)
+            mem_bytes = int(mem_raw)
+            if 0 < mem_bytes < MAX_REASONABLE_MEM_BYTES:
+                mem_mb = round(mem_bytes / (1024 * 1024), 1)
 
         cpu_percent = 0.0
         uptime_seconds: Optional[int] = None
         if pid:
-            try:
-                proc = psutil.Process(pid)
-                cpu_percent = round(float(proc.cpu_percent(interval=None)), 1)
-                if mem_mb == 0.0:
-                    mem_mb = round(proc.memory_info().rss / (1024 * 1024), 1)
-                uptime_seconds = max(0, int(time.time() - proc.create_time()))
-            except (psutil.NoSuchProcess, psutil.AccessDenied):
-                pass
+            p_cpu, p_mem, p_uptime = self._measure_process(pid)
+            cpu_percent = p_cpu
+            if mem_mb == 0.0:
+                mem_mb = p_mem
+            uptime_seconds = p_uptime
 
         restarts_raw = data.get("NRestarts", "0")
         restarts = int(restarts_raw) if restarts_raw.isdigit() else 0
@@ -390,6 +438,8 @@ class RealSystemdBackend(ServiceBackend):
         level: Optional[str] = None,
         search: Optional[str] = None,
     ) -> List[LogEntry]:
+        if not shutil.which("journalctl"):
+            return []
         rc, out = await self._run(
             ["journalctl", "--user", "-u", unit, "-n", str(max(1, min(lines, 2000))), "--output=json", "--no-pager"],
             timeout=15,
@@ -403,14 +453,20 @@ class RealSystemdBackend(ServiceBackend):
             entry = self._parse_journal_json(raw, unit)
             if not entry:
                 continue
-            if level_upper and entry.level != level_upper:
-                continue
+            if level_upper:
+                if level_upper == "ERROR":
+                    if entry.level not in ("ERROR", "CRITICAL"):
+                        continue
+                elif entry.level != level_upper:
+                    continue
             if needle and needle not in entry.message.lower():
                 continue
             entries.append(entry)
         return entries
 
     async def stream_logs(self, unit: str, lines: int = 80) -> AsyncIterator[LogEntry]:
+        if not shutil.which("journalctl"):
+            return
         proc = await asyncio.create_subprocess_exec(
             "journalctl",
             "--user",

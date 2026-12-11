@@ -241,12 +241,25 @@ interface DiscoverModalProps {
   units: DiscoveredUnit[];
   onClose: () => void;
   onImport: (unit: DiscoveredUnit) => Promise<void>;
+  onImportAll: () => Promise<void>;
+  onOpenManualAdd: () => void;
 }
 
-export function DiscoverModal({ open, loading, units, onClose, onImport }: DiscoverModalProps) {
+export function DiscoverModal({
+  open,
+  loading,
+  units,
+  onClose,
+  onImport,
+  onImportAll,
+  onOpenManualAdd,
+}: DiscoverModalProps) {
   const [importing, setImporting] = useState<string | null>(null);
+  const [importingAll, setImportingAll] = useState(false);
 
   if (!open) return null;
+
+  const unregisteredCount = units.filter((u) => !u.already_registered).length;
 
   return (
     <>
@@ -314,7 +327,7 @@ export function DiscoverModal({ open, loading, units, onClose, onImport }: Disco
                       type="button"
                       className="eu-btn"
                       data-variant="primary"
-                      disabled={importing === u.unit}
+                      disabled={importing === u.unit || importingAll}
                       onClick={async () => {
                         setImporting(u.unit);
                         try {
@@ -333,10 +346,41 @@ export function DiscoverModal({ open, loading, units, onClose, onImport }: Disco
             </div>
           )}
 
-          <div className="eu-dialog-actions mt-4">
-            <button type="button" className="eu-btn" onClick={onClose}>
-              CLOSE
+          <div className="eu-dialog-actions mt-4 flex-wrap !justify-between">
+            <button
+              type="button"
+              className="eu-btn"
+              onClick={() => {
+                onClose();
+                onOpenManualAdd();
+              }}
+            >
+              LINK MANUALLY
             </button>
+            <div className="flex items-center gap-2">
+              {unregisteredCount > 0 && (
+                <button
+                  type="button"
+                  className="eu-btn"
+                  data-variant="primary"
+                  disabled={importingAll}
+                  onClick={async () => {
+                    setImportingAll(true);
+                    try {
+                      await onImportAll();
+                    } finally {
+                      setImportingAll(false);
+                    }
+                  }}
+                >
+                  <Plus size={13} />
+                  {importingAll ? "IMPORTING..." : `IMPORT ALL NEW (${unregisteredCount})`}
+                </button>
+              )}
+              <button type="button" className="eu-btn" onClick={onClose}>
+                CLOSE
+              </button>
+            </div>
           </div>
         </div>
       </div>

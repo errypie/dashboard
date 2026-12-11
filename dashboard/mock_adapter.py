@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import AsyncIterator, Deque, Dict, List, Literal, Optional, Tuple
 
-from .config_manager import parse_unit_file
+from .config_manager import parse_unit_file, validate_unit_name
 from .models import (
     ActionResult,
     DiscoveredUnit,
@@ -67,6 +67,41 @@ class MockSystemdBackend(ServiceBackend):
 
     def unit_dir(self) -> Path:
         return self._unit_dir
+
+    def write_unit_file(self, unit: str, content: str, overwrite: bool = False) -> Path:
+        norm = validate_unit_name(unit)
+        target = super().write_unit_file(norm, content, overwrite=overwrite)
+        parsed = parse_unit_file(str(target))
+        wd = Path(str(parsed.get("working_dir") or (self.root_dir / "apps" / norm.removesuffix(".service"))))
+        if norm in self._units:
+            st = self._units[norm]
+            st.description = str(parsed.get("description") or st.description)
+            st.working_dir = wd
+            st.port = parsed.get("port") or st.port  # type: ignore[assignment]
+            st.unit_path = target
+            self._emit_log(st, "INFO", f"[systemd] Updated unit file {target}")
+        else:
+            st = _MockUnitState(
+                unit=norm,
+                description=str(parsed.get("description") or f"{norm} user service"),
+                active_state="inactive",
+                sub_state="dead",
+                enabled=False,
+                pid=None,
+                started_at=None,
+                base_cpu=1.4,
+                base_mem_mb=72.0,
+                port=parsed.get("port"),  # type: ignore[arg-type]
+                working_dir=wd,
+                unit_path=target,
+                log_templates=[
+                    ("INFO", f"{norm} service heartbeat OK"),
+                    ("DEBUG", f"{norm} worker loop idle"),
+                ],
+            )
+            self._emit_log(st, "INFO", f"[systemd] Generated unit file {target}")
+            self._units[norm] = st
+        return target
 
     def default_registry_records(self) -> List[ServiceRecord]:
         return [
@@ -308,7 +343,6 @@ class MockSystemdBackend(ServiceBackend):
             },
         ]
 
-        # Also create an unregistered unit on disk so "Auto-discover" has something exciting to find!
         extra_unit_path = self._unit_dir / "giga-proxy.service"
         if not extra_unit_path.exists():
             extra_app = apps_root / "giga-proxy"
@@ -583,8 +617,12 @@ class MockSystemdBackend(ServiceBackend):
         needle = search.lower().strip() if search else None
         out: List[LogEntry] = []
         for e in entries:
-            if lvl and e.level != lvl:
-                continue
+            if lvl:
+                if lvl == "ERROR":
+                    if e.level not in ("ERROR", "CRITICAL"):
+                        continue
+                elif e.level != lvl:
+                    continue
             if needle and needle not in e.message.lower():
                 continue
             out.append(e)

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import configparser
 import datetime as dt
 import hashlib
 import json
@@ -27,6 +26,7 @@ from .models import (
     ConfigFileRef,
     ConfigFormat,
     ConfigSaveResult,
+    UnitCreateRequest,
 )
 
 COMMON_CONFIG_NAMES = [
@@ -43,6 +43,80 @@ COMMON_CONFIG_NAMES = [
 ]
 
 ENV_LINE_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\s*=.*$")
+UNIT_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._@-]{0,120}$")
+
+
+def validate_unit_name(raw_unit: str) -> str:
+    """Validate and normalize a systemd --user service unit name."""
+    name = raw_unit.strip()
+    if not name:
+        raise ValueError("Unit name cannot be empty")
+    if "/" in name or "\\" in name or ".." in name:
+        raise ValueError("Unit name must not contain path separators")
+    if not name.endswith(".service"):
+        if "." in name:
+            raise ValueError("Only .service units can be generated here")
+        name = f"{name}.service"
+    stem = name[: -len(".service")]
+    if not UNIT_NAME_RE.match(stem):
+        raise ValueError(
+            "Unit name may only contain letters, digits, '.', '_', '-', '@' and must start with alphanumeric"
+        )
+    return name
+
+
+def expand_systemd_path(raw: str) -> str:
+    """Expand common systemd --user specifiers (%h, %t, ~)."""
+    home = str(Path.home())
+    runtime = os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid() if hasattr(os, 'getuid') else 1000}")
+    val = raw.strip().strip('"').strip("'")
+    val = val.replace("%h", home).replace("%t", runtime)
+    return os.path.expanduser(val)
+
+
+def render_systemd_unit(req: UnitCreateRequest, resolved_env_file: Optional[str] = None) -> str:
+    """Render a clean systemd --user .service unit matching meetbot/install.sh conventions."""
+    desc = req.description.strip() or f"{req.name.strip()} — локальный сервис"
+    wd = req.working_dir.strip()
+    exec_start = req.exec_start.strip()
+
+    lines: List[str] = [
+        "[Unit]",
+        f"Description={desc}",
+        "",
+        "[Service]",
+        f"WorkingDirectory={wd}",
+    ]
+
+    if resolved_env_file:
+        lines.append(f"EnvironmentFile=-{resolved_env_file}")
+
+    for k, v in req.environment.items():
+        key = k.strip()
+        if not key:
+            continue
+        safe_val = v.replace("\\", "\\\\").replace('"', '\\"')
+        if " " in safe_val or "\t" in safe_val:
+            lines.append(f'Environment="{key}={safe_val}"')
+        else:
+            lines.append(f"Environment={key}={safe_val}")
+
+    lines.append(f"ExecStart={exec_start}")
+    lines.append(f"Restart={req.restart_policy}")
+    if req.restart_policy != "no":
+        lines.append(f"RestartSec={req.restart_sec}")
+    if req.no_new_privileges:
+        lines.append("NoNewPrivileges=true")
+    if req.umask.strip():
+        lines.append(f"UMask={req.umask.strip()}")
+
+    lines.extend([
+        "",
+        "[Install]",
+        "WantedBy=default.target",
+        "",
+    ])
+    return "\n".join(lines)
 
 
 def detect_format(path: str) -> ConfigFormat:
@@ -60,6 +134,24 @@ def detect_format(path: str) -> ConfigFormat:
     return "text"
 
 
+def _logical_unit_lines(text: str) -> List[str]:
+    """Join systemd backslash-continued lines cleanly."""
+    out: List[str] = []
+    buf = ""
+    for raw in text.splitlines():
+        stripped = raw.strip()
+        if not buf and (not stripped or stripped.startswith("#") or stripped.startswith(";")):
+            continue
+        if raw.rstrip().endswith("\\"):
+            buf += raw.rstrip()[:-1] + " "
+        else:
+            out.append((buf + raw).strip())
+            buf = ""
+    if buf.strip():
+        out.append(buf.strip())
+    return out
+
+
 def parse_unit_file(unit_path: str) -> Dict[str, object]:
     """Parse key directives from a systemd unit file without failing on repeated keys."""
     result: Dict[str, object] = {
@@ -74,35 +166,49 @@ def parse_unit_file(unit_path: str) -> Dict[str, object]:
         return result
 
     env_files: List[str] = []
+    env_port: Optional[int] = None
     try:
-        lines = p.read_text(encoding="utf-8", errors="replace").splitlines()
+        raw_text = p.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return result
 
-    for raw in lines:
-        line = raw.strip()
-        if not line or line.startswith("#") or line.startswith(";"):
-            continue
+    for line in _logical_unit_lines(raw_text):
         if line.startswith("Description=") and not result["description"]:
             result["description"] = line.split("=", 1)[1].strip()
         elif line.startswith("WorkingDirectory="):
-            result["working_dir"] = line.split("=", 1)[1].strip().strip('"')
+            raw_wd = line.split("=", 1)[1].strip()
+            if raw_wd.startswith("-"):
+                raw_wd = raw_wd[1:].strip()
+            result["working_dir"] = expand_systemd_path(raw_wd)
         elif line.startswith("ExecStart="):
             val = line.split("=", 1)[1].strip()
             if val:
-                result["exec_start"] = val
-                m = re.search(r"(?:--port|-p)\s+(\d{2,5})\b", val)
+                cleaned = val.lstrip("-@+!:")
+                result["exec_start"] = cleaned
+                m = re.search(r"(?:--port|-p)(?:\s+|=)(\d{2,5})\b", cleaned)
                 if not m:
-                    m = re.search(r":(\d{4,5})\b", val)
+                    m = re.search(r"(?:127\.0\.0\.1|0\.0\.0\.0|localhost):(\d{2,5})\b", cleaned)
                 if m:
-                    result["port"] = int(m.group(1))
+                    port_val = int(m.group(1))
+                    if 1 <= port_val <= 65535:
+                        result["port"] = port_val
         elif line.startswith("EnvironmentFile="):
             val = line.split("=", 1)[1].strip()
             if val.startswith("-"):
                 val = val[1:].strip()
-            val = val.strip('"')
-            if val:
-                env_files.append(val)
+            expanded = expand_systemd_path(val)
+            if expanded:
+                env_files.append(expanded)
+        elif line.startswith("Environment="):
+            val = line.split("=", 1)[1].strip().strip('"')
+            m_env = re.search(r"\b(?:[A-Z0-9_]*PORT)=(\d{2,5})\b", val)
+            if m_env:
+                cand = int(m_env.group(1))
+                if 1 <= cand <= 65535:
+                    env_port = cand
+
+    if result["port"] is None and env_port is not None:
+        result["port"] = env_port
 
     result["env_files"] = env_files
     return result
@@ -145,8 +251,6 @@ def validate_config_syntax(fmt: ConfigFormat, content: str) -> Tuple[bool, Optio
         return True, None
 
     if fmt == "systemd":
-        # Systemd units allow repeated keys (e.g. EnvironmentFile=, Environment=),
-        # so validate section headers and key=value structure cleanly.
         has_section = False
         for idx, raw in enumerate(content.splitlines(), start=1):
             stripped = raw.strip()
@@ -161,8 +265,6 @@ def validate_config_syntax(fmt: ConfigFormat, content: str) -> Tuple[bool, Optio
             return False, "Systemd unit must contain at least one section like [Unit] or [Service]"
         return True, None
 
-    # Fallback check with configparser not needed for plain text
-    _ = configparser
     return True, None
 
 
@@ -183,7 +285,7 @@ class ConfigManager:
         refs: List[ConfigFileRef] = []
 
         def add_path(raw_path: str, label: Optional[str] = None, readonly_hint: bool = False) -> None:
-            expanded = os.path.abspath(os.path.expanduser(raw_path))
+            expanded = os.path.abspath(expand_systemd_path(raw_path))
             if expanded in seen:
                 return
             seen.add(expanded)
@@ -293,7 +395,6 @@ class ConfigManager:
             shutil.copy2(p, bdir / backup_name)
 
         p.parent.mkdir(parents=True, exist_ok=True)
-        # Preserve permissions if file exists, otherwise keep restricted 0600 for env files
         existing_mode = p.stat().st_mode if p.is_file() else None
         p.write_text(content, encoding="utf-8")
         if existing_mode is not None:

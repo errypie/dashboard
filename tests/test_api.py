@@ -135,3 +135,74 @@ def test_logs_and_git_update(tmp_path: Path) -> None:
         ).json()
         assert git_res["ok"] is True
         assert git_res["git"]["behind"] == 0
+
+
+def test_create_unit_wizard_and_import_all(tmp_path: Path) -> None:
+    with make_client(tmp_path) as client:
+        # Import all unregistered units (giga-proxy.service)
+        sync = client.post("/api/services/discover/import-all")
+        assert sync.status_code == 200
+        assert sync.json()["imported_count"] == 1
+        assert "giga-proxy.service" in sync.json()["imported_units"]
+
+        # Preview a brand-new unit
+        payload = {
+            "name": "CUSTOM-BOT",
+            "unit": "custom-bot",
+            "description": "Custom Python bot",
+            "category": "bot",
+            "working_dir": str(tmp_path / "custom-bot"),
+            "exec_start": f'"{tmp_path / "custom-bot"}/.venv/bin/python" -m custom_bot --port 8811',
+            "port": 8811,
+            "env_file_content": 'BOT_TOKEN="demo"\nLOG_LEVEL="INFO"\n',
+            "enable_after": True,
+            "start_after": True,
+        }
+        prev = client.post("/api/units/preview", json=payload)
+        assert prev.status_code == 200
+        prev_data = prev.json()
+        assert prev_data["unit"] == "custom-bot.service"
+        assert "ExecStart=" in prev_data["unit_content"]
+        assert prev_data["exists"] is False
+
+        # Create & deploy the unit
+        created = client.post("/api/units/create", json=payload)
+        assert created.status_code == 201
+        c_data = created.json()
+        assert c_data["ok"] is True
+        assert Path(c_data["unit_path"]).is_file()
+        assert Path(c_data["env_file_path"]).is_file()
+        assert c_data["service"]["active_state"] == "active"
+        assert c_data["service"]["enabled"] is True
+
+        # Duplicate create without overwrite returns 409
+        dup = client.post("/api/units/create", json=payload)
+        assert dup.status_code == 409
+
+        # Overwrite=True succeeds
+        payload["overwrite"] = True
+        updated = client.post("/api/units/create", json=payload)
+        assert updated.status_code == 201
+
+
+def test_parse_unit_file_edge_cases(tmp_path: Path) -> None:
+    from dashboard.config_manager import parse_unit_file
+
+    unit_file = tmp_path / "edge.service"
+    unit_file.write_text(
+        "[Unit]\n"
+        "Description=Edge Case Service\n\n"
+        "[Service]\n"
+        "WorkingDirectory=%h/apps/edge\n"
+        "EnvironmentFile=-%h/apps/edge-config/local.env\n"
+        "Environment=EDGE_PORT=8822\n"
+        "ExecStart=-/usr/bin/python3 \\\n"
+        "  -m edge_app --port=8833\n",
+        encoding="utf-8",
+    )
+    parsed = parse_unit_file(str(unit_file))
+    assert parsed["description"] == "Edge Case Service"
+    assert str(Path.home()) in str(parsed["working_dir"])
+    assert parsed["port"] == 8833
+    assert len(parsed["env_files"]) == 1
+

@@ -1,4 +1,4 @@
-import { Plus, Radio, RefreshCw, Volume2, VolumeX } from "lucide-react";
+import { FilePlus2, Radio, RefreshCw, Volume2, VolumeX } from "lucide-react";
 import { EVA_THEMES, type EvaTheme } from "@/components/evangelion/theme";
 import { EvaStatusPlate } from "@/components/evangelion/sync/status-plate";
 import { playSfx } from "@/components/evangelion/sfx";
@@ -11,7 +11,7 @@ interface HeaderBarProps {
   sfxOn: boolean;
   onToggleSfx: () => void;
   onOpenDiscover: () => void;
-  onOpenAdd: () => void;
+  onOpenCreateUnit: () => void;
   onDaemonReload: () => void;
   reloadingDaemon: boolean;
 }
@@ -23,7 +23,7 @@ export function HeaderBar({
   sfxOn,
   onToggleSfx,
   onOpenDiscover,
-  onOpenAdd,
+  onOpenCreateUnit,
   onDaemonReload,
   reloadingDaemon,
 }: HeaderBarProps) {
@@ -89,11 +89,11 @@ export function HeaderBar({
           data-variant="primary"
           onClick={() => {
             playSfx("select");
-            onOpenAdd();
+            onOpenCreateUnit();
           }}
         >
-          <Plus size={14} />
-          ADD UNIT
+          <FilePlus2 size={14} />
+          CREATE UNIT
         </button>
 
         <button

@@ -3,6 +3,7 @@ import { EvaShell } from "@/components/evangelion/shell";
 import { playSfx, setSfxEnabled } from "@/components/evangelion/sfx";
 import type { EvaTheme } from "@/components/evangelion/theme";
 import { HeaderBar } from "@/components/HeaderBar";
+import { CreateUnitModal } from "@/components/CreateUnitModal";
 import { ServiceDetail } from "@/components/ServiceDetail";
 import { DiscoverModal, ServiceFormModal } from "@/components/ServiceFormModal";
 import { ServiceSidebar } from "@/components/ServiceSidebar";
@@ -14,6 +15,7 @@ import type {
   ServiceAction,
   ServiceFormPayload,
   ServiceView,
+  UnitCreateResponse,
 } from "@/types";
 
 interface ToastItem {
@@ -46,6 +48,7 @@ export function App() {
   const [reloadingDaemon, setReloadingDaemon] = useState(false);
 
   const [formOpen, setFormOpen] = useState(false);
+  const [createUnitOpen, setCreateUnitOpen] = useState(false);
   const [editingService, setEditingService] = useState<ServiceView | null>(null);
   const [discoverOpen, setDiscoverOpen] = useState(false);
   const [discoverLoading, setDiscoverLoading] = useState(false);
@@ -193,6 +196,28 @@ export function App() {
     }
   };
 
+  const handleImportAllDiscovered = async () => {
+    try {
+      const res = await api.importAllDiscovered();
+      playSfx("confirm");
+      notify(`Импортировано новых юнитов: ${res.imported_count}`, "mint");
+      await refreshAll();
+      const updated = await api.discoverUnits();
+      setDiscoveredUnits(updated);
+    } catch (err) {
+      playSfx("alert");
+      notify(err instanceof Error ? err.message : "Ошибка массового импорта", "emergency");
+    }
+  };
+
+  const handleUnitCreated = async (res: UnitCreateResponse) => {
+    notify(res.message, "mint");
+    if (res.service) {
+      setSelectedId(res.service.id);
+    }
+    await refreshAll();
+  };
+
   const handleSaveServiceForm = async (payload: ServiceFormPayload) => {
     try {
       if (editingService) {
@@ -239,10 +264,7 @@ export function App() {
         sfxOn={sfxOn}
         onToggleSfx={handleToggleSfx}
         onOpenDiscover={() => void handleOpenDiscover()}
-        onOpenAdd={() => {
-          setEditingService(null);
-          setFormOpen(true);
-        }}
+        onOpenCreateUnit={() => setCreateUnitOpen(true)}
         onDaemonReload={() => void handleDaemonReload()}
         reloadingDaemon={reloadingDaemon}
       />
@@ -300,6 +322,17 @@ export function App() {
       </main>
 
       {/* Modals */}
+      <CreateUnitModal
+        open={createUnitOpen}
+        onClose={() => setCreateUnitOpen(false)}
+        onCreated={handleUnitCreated}
+        onSwitchToLinkExisting={() => {
+          setEditingService(null);
+          setFormOpen(true);
+        }}
+        onNotify={notify}
+      />
+
       <ServiceFormModal
         open={formOpen}
         editing={editingService}
@@ -313,6 +346,11 @@ export function App() {
         units={discoveredUnits}
         onClose={() => setDiscoverOpen(false)}
         onImport={handleImportUnit}
+        onImportAll={handleImportAllDiscovered}
+        onOpenManualAdd={() => {
+          setEditingService(null);
+          setFormOpen(true);
+        }}
       />
 
       {/* Delete confirmation dialog */}

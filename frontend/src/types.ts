@@ -2,6 +2,7 @@ export type ServiceAction = "start" | "stop" | "restart" | "enable" | "disable";
 export type HealthStatus = "healthy" | "degraded" | "down" | "unknown";
 export type ConfigFormat = "env" | "json" | "yaml" | "toml" | "systemd" | "text";
 export type LogLevel = "DEBUG" | "INFO" | "WARNING" | "ERROR" | "CRITICAL";
+export type RestartPolicy = "on-failure" | "always" | "no" | "on-abnormal";
 
 export interface ConfigFileRef {
   path: string;
@@ -77,6 +78,7 @@ export interface ServiceView {
   tags: string[];
   pinned: boolean;
   managed: boolean;
+  is_self: boolean;
 
   active_state: string;
   sub_state: string;
@@ -114,6 +116,12 @@ export interface DiscoveredUnit {
   env_files: string[];
   active_state: string;
   already_registered: boolean;
+}
+
+export interface DiscoverSyncResult {
+  imported_count: number;
+  imported_units: string[];
+  total_discovered: number;
 }
 
 export interface ActionResult {
@@ -159,4 +167,47 @@ export interface ServiceFormPayload {
   extra_config_files: string[];
   tags: string[];
   pinned: boolean;
+}
+
+export interface UnitCreatePayload {
+  name: string;
+  unit: string;
+  description: string;
+  category: string;
+  working_dir: string;
+  exec_start: string;
+  port: number | null;
+  web_url: string | null;
+  health_url: string | null;
+  env_file_path: string | null;
+  env_file_content: string | null;
+  environment: Record<string, string>;
+  restart_policy: RestartPolicy;
+  restart_sec: number;
+  no_new_privileges: boolean;
+  umask: string;
+  tags: string[];
+  pinned: boolean;
+  enable_after: boolean;
+  start_after: boolean;
+  overwrite: boolean;
+}
+
+export interface UnitPreviewResponse {
+  unit: string;
+  unit_path: string;
+  unit_content: string;
+  env_file_path: string | null;
+  env_file_content: string | null;
+  exists: boolean;
+}
+
+export interface UnitCreateResponse {
+  ok: boolean;
+  unit: string;
+  unit_path: string;
+  env_file_path: string | null;
+  steps: string[];
+  message: string;
+  service: ServiceView | null;
 }

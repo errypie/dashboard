@@ -1,12 +1,13 @@
 from __future__ import annotations
 
-from typing import List, Literal, Optional
+from typing import Dict, List, Literal, Optional
 from pydantic import BaseModel, Field
 
 
 ServiceAction = Literal["start", "stop", "restart", "enable", "disable"]
 HealthStatus = Literal["healthy", "degraded", "down", "unknown"]
 ConfigFormat = Literal["env", "json", "yaml", "toml", "systemd", "text"]
+RestartPolicy = Literal["on-failure", "always", "no", "on-abnormal"]
 
 
 class ConfigFileRef(BaseModel):
@@ -136,6 +137,57 @@ class ServiceUpdateRequest(BaseModel):
     pinned: Optional[bool] = None
 
 
+class UnitCreateRequest(BaseModel):
+    """Request payload for generating a new systemd --user .service unit from UI."""
+
+    name: str
+    unit: str
+    description: str = ""
+    category: str = "service"
+    working_dir: str
+    exec_start: str
+    port: Optional[int] = None
+    web_url: Optional[str] = None
+    health_url: Optional[str] = None
+    env_file_path: Optional[str] = None
+    env_file_content: Optional[str] = None
+    environment: Dict[str, str] = Field(default_factory=lambda: {"PYTHONUNBUFFERED": "1"})
+    restart_policy: RestartPolicy = "on-failure"
+    restart_sec: int = Field(default=5, ge=0, le=300)
+    no_new_privileges: bool = True
+    umask: str = "0077"
+    tags: List[str] = Field(default_factory=lambda: ["systemd"])
+    pinned: bool = False
+    enable_after: bool = True
+    start_after: bool = True
+    overwrite: bool = False
+
+
+class UnitPreviewResponse(BaseModel):
+    unit: str
+    unit_path: str
+    unit_content: str
+    env_file_path: Optional[str] = None
+    env_file_content: Optional[str] = None
+    exists: bool = False
+
+
+class UnitCreateResponse(BaseModel):
+    ok: bool
+    unit: str
+    unit_path: str
+    env_file_path: Optional[str] = None
+    steps: List[str] = Field(default_factory=list)
+    message: str
+    service: Optional["ServiceView"] = None
+
+
+class DiscoverSyncResult(BaseModel):
+    imported_count: int
+    imported_units: List[str] = Field(default_factory=list)
+    total_discovered: int
+
+
 class ServiceView(BaseModel):
     """Combined registry metadata + live systemd runtime + telemetry + git."""
 
@@ -147,6 +199,7 @@ class ServiceView(BaseModel):
     tags: List[str] = Field(default_factory=list)
     pinned: bool = False
     managed: bool = True
+    is_self: bool = False
 
     active_state: str = "unknown"
     sub_state: str = "unknown"

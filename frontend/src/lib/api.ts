@@ -4,6 +4,7 @@ import type {
   ConfigFileRef,
   ConfigSaveResult,
   DiscoveredUnit,
+  DiscoverSyncResult,
   GitStatus,
   GitUpdateResult,
   HostTelemetry,
@@ -11,6 +12,9 @@ import type {
   ServiceAction,
   ServiceFormPayload,
   ServiceView,
+  UnitCreatePayload,
+  UnitCreateResponse,
+  UnitPreviewResponse,
 } from "@/types";
 
 async function req<T>(url: string, init?: RequestInit): Promise<T> {
@@ -41,6 +45,8 @@ export const api = {
   listServices: () => req<ServiceView[]>("/api/services"),
   getService: (id: string) => req<ServiceView>(`/api/services/${encodeURIComponent(id)}`),
   discoverUnits: () => req<DiscoveredUnit[]>("/api/services/discover"),
+  importAllDiscovered: () =>
+    req<DiscoverSyncResult>("/api/services/discover/import-all", { method: "POST" }),
   createService: (payload: ServiceFormPayload) =>
     req<ServiceView>("/api/services", { method: "POST", body: JSON.stringify(payload) }),
   updateService: (id: string, payload: Partial<ServiceFormPayload>) =>
@@ -51,6 +57,17 @@ export const api = {
   deleteService: (id: string) =>
     req<{ ok: boolean; id: string }>(`/api/services/${encodeURIComponent(id)}`, {
       method: "DELETE",
+    }),
+
+  previewUnit: (payload: UnitCreatePayload) =>
+    req<UnitPreviewResponse>("/api/units/preview", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  createUnit: (payload: UnitCreatePayload) =>
+    req<UnitCreateResponse>("/api/units/create", {
+      method: "POST",
+      body: JSON.stringify(payload),
     }),
 
   runAction: (id: string, action: ServiceAction) =>

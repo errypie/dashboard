@@ -122,6 +122,11 @@ export function ServiceDetail({
                 <span className="eu-badge" data-variant={service.enabled ? "mint" : "monolith"}>
                   {service.enabled ? "AUTOSTART ON" : "AUTOSTART OFF"}
                 </span>
+                {service.is_self && (
+                  <span className="eu-badge" data-variant="emergency" title="Это сам дашборд: остановка отключит веб-интерфейс">
+                    SELF
+                  </span>
+                )}
               </div>
               <p className="mt-1 font-mono text-xs text-[var(--eu-muted)]">
                 {service.description || "Локальный systemd --user сервис"}
